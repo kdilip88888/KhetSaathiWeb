@@ -283,9 +283,6 @@ export function executeClaimTool(
             sownCrop: sownCrop || ctx.getChecklist().insured_crop.value,
           },
           ...progress,
-          instructionForAssistant: progress.nextRequiredField
-            ? `Speak now: confirm briefly and immediately ask the farmer for "${progress.nextRequiredField}".`
-            : 'All items filled.',
         };
         break;
       }
@@ -305,9 +302,6 @@ export function executeClaimTool(
           recorded: Boolean(policyNumber),
           policyNumber: policyNumber || ctx.getChecklist().policy_number.value,
           ...progress,
-          instructionForAssistant: progress.nextRequiredField
-            ? `Speak now: confirm the policy briefly and immediately ask the farmer for "${progress.nextRequiredField}".`
-            : 'All items filled.',
         };
         break;
       }
@@ -387,14 +381,9 @@ export function executeClaimTool(
             value,
             verified,
             ...progress,
-            instructionForAssistant:
-              progress.nextRequiredField === 'crop_damage_media'
-                ? 'Step 8 is saved and Step 9 Evidence Mode (1 FPS rear camera) is now OPEN! Guide the farmer to show wide_field first and call capture_evidence for each clearly visible shot.'
-                : progress.nextRequiredField && progress.nextRequiredField !== 'farmer_confirmation'
-                  ? `Confirm "${key}" briefly and immediately ask for "${progress.nextRequiredField}" in a short sentence.`
-                  : progress.nextRequiredField === 'farmer_confirmation'
-                    ? 'Steps 1–9 are complete! Call validate_claim, then read back every value clearly for Step 10 and ask for a clear yes.'
-                    : 'All 10 items are complete.',
+            antiRepeatRule: progress.nextRequiredField
+              ? `Ask ONLY for "${progress.nextRequiredField}" once if you have not already asked it in this turn.`
+              : 'All 10 items are complete.',
           };
         }
         break;

@@ -188,7 +188,12 @@ export class LiveVoiceController {
   private consecutiveSpeechFrames = 0;
   private isAssistantSpeaking = false;
   private speakingStartedAt = 0;
+  private playbackEndedAt = 0;
   private playbackEpoch = 0;
+  private shouldResetPromptOnNextTurn = false;
+  private awaitingInitialGreeting = false;
+  private initialGreetingTimer: number | null = null;
+  private currentTurnHadAudio = false;
 
   // Latency instrumentation state
   private isUserSpeakingVad = false;
@@ -270,6 +275,13 @@ export class LiveVoiceController {
         return;
       }
 
+      if (initialIntentPrompt) {
+        this.awaitingInitialGreeting = true;
+        this.initialGreetingTimer = window.setTimeout(() => {
+          this.awaitingInitialGreeting = false;
+        }, 4500);
+      }
+
       this.callbacks.onStatusChange('listening');
 
       this.workletNode.port.onmessage = (
@@ -284,6 +296,37 @@ export class LiveVoiceController {
         this.callbacks.onAudioLevel(normalizedLevel);
 
         if (this.isMuted) {
+          return;
+        }
+
+        // Do not stream room noise during initial greeting handshake before assistant finishes greeting
+        if (this.awaitingInitialGreeting) {
+          return;
+        }
+
+        // Acoustic echo gate: do not stream speaker audio/echo back to Gemini while
+        // the assistant is speaking or during the 450ms room-echo tail after playback.
+        // Local barge-in detection still listens for loud sustained user speech.
+        const pastStartGrace = Date.now() - this.speakingStartedAt > 350;
+        const inEchoTail =
+          !this.isAssistantSpeaking && Date.now() - this.playbackEndedAt < 450;
+
+        if (this.isAssistantSpeaking) {
+          if (pastStartGrace && rms > 0.14) {
+            this.consecutiveSpeechFrames += 1;
+            if (this.consecutiveSpeechFrames >= 24) {
+              this.consecutiveSpeechFrames = 0;
+              this.handleInterruption('user_spoke_over');
+              // Fall through to send this interrupted speech frame
+            } else {
+              return;
+            }
+          } else {
+            this.consecutiveSpeechFrames = 0;
+            return;
+          }
+        } else if (inEchoTail) {
+          this.consecutiveSpeechFrames = 0;
           return;
         }
 
@@ -309,17 +352,7 @@ export class LiveVoiceController {
           }
         }
 
-        // Sustained barge-in detection (~65ms+ of clear speech, ignoring initial 350ms speaker transient)
-        const pastGraceWindow = Date.now() - this.speakingStartedAt > 350;
-        if (this.isAssistantSpeaking && pastGraceWindow && rms > 0.12) {
-          this.consecutiveSpeechFrames += 1;
-          if (this.consecutiveSpeechFrames >= 24) {
-            this.consecutiveSpeechFrames = 0;
-            this.handleInterruption('user_spoke_over');
-          }
-        } else {
-          this.consecutiveSpeechFrames = 0;
-        }
+        // (Echo gate above handles barge-in while speaking)
 
         const base64 = arrayBufferToBase64(pcm16);
         void this.session.sendAudioRealtime({
@@ -520,6 +553,7 @@ export class LiveVoiceController {
     this.scheduledSources = [];
     this.playbackQueue = [];
     this.isAssistantSpeaking = false;
+    this.playbackEndedAt = 0;
     if (this.audioContext) {
       this.nextStartTime = this.audioContext.currentTime;
     }
@@ -587,6 +621,7 @@ export class LiveVoiceController {
             !this.isStopped
           ) {
             this.isAssistantSpeaking = false;
+            this.playbackEndedAt = Date.now();
             this.callbacks.onStatusChange('listening');
           }
         };
@@ -647,6 +682,10 @@ export class LiveVoiceController {
           };
 
           if (msg.outputTranscription?.text) {
+            if (this.shouldResetPromptOnNextTurn) {
+              this.activePromptBuffer = '';
+              this.shouldResetPromptOnNextTurn = false;
+            }
             recordFrameReplyIfPending();
             this.activePromptBuffer += msg.outputTranscription.text;
             this.callbacks.onActivePromptChange(this.activePromptBuffer.trim());
@@ -654,6 +693,16 @@ export class LiveVoiceController {
 
           for (const part of parts) {
             if (part.inlineData?.mimeType?.startsWith('audio/') && part.inlineData.data) {
+              this.currentTurnHadAudio = true;
+              if (this.initialGreetingTimer !== null) {
+                window.clearTimeout(this.initialGreetingTimer);
+                this.initialGreetingTimer = null;
+              }
+              this.awaitingInitialGreeting = false;
+              if (this.shouldResetPromptOnNextTurn) {
+                this.activePromptBuffer = '';
+                this.shouldResetPromptOnNextTurn = false;
+              }
               if (this.pendingUtteranceEndAt !== null) {
                 const uttMs = Math.max(
                   1,
@@ -672,6 +721,10 @@ export class LiveVoiceController {
               const buffer = base64ToArrayBuffer(part.inlineData.data);
               this.enqueueAndPlay(buffer);
             } else if (part.text) {
+              if (this.shouldResetPromptOnNextTurn) {
+                this.activePromptBuffer = '';
+                this.shouldResetPromptOnNextTurn = false;
+              }
               recordFrameReplyIfPending();
               this.activePromptBuffer += part.text;
               this.callbacks.onActivePromptChange(this.activePromptBuffer.trim());
@@ -679,14 +732,19 @@ export class LiveVoiceController {
           }
 
           if (msg.turnComplete) {
-            this.activePromptBuffer = '';
+            this.shouldResetPromptOnNextTurn = true;
+            this.currentTurnHadAudio = false;
+            this.awaitingInitialGreeting = false;
             this.userTranscriptBuffer = '';
             if (this.scheduledSources.length === 0 && this.playbackQueue.length === 0) {
               this.isAssistantSpeaking = false;
+              this.playbackEndedAt = Date.now();
               this.callbacks.onStatusChange('listening');
             }
           }
         } else if (msg.type === 'toolCall') {
+          const spokeBeforeTool = this.currentTurnHadAudio;
+          this.currentTurnHadAudio = false;
           if (this.pendingFrameSentAt !== null) {
             const delta = Math.max(
               1,
@@ -709,10 +767,18 @@ export class LiveVoiceController {
               (call.args ?? {}) as Record<string, unknown>,
               this.callbacks.toolContext
             );
+            const enrichedResult = spokeBeforeTool
+              ? {
+                  ...result,
+                  alreadySpokeInThisTurn: true,
+                  antiRepeatNote:
+                    'You already spoke audio right before calling this tool. Do NOT repeat the question or confirmation you just spoke.',
+                }
+              : result;
             responses.push({
               ...(call.id ? { id: call.id } : {}),
               name: call.name,
-              response: result,
+              response: enrichedResult,
             });
           }
           if (!this.isStopped && this.session && !this.session.isClosed) {
@@ -772,6 +838,11 @@ export class LiveVoiceController {
   }
 
   private async cleanupResources(): Promise<void> {
+    if (this.initialGreetingTimer !== null) {
+      window.clearTimeout(this.initialGreetingTimer);
+      this.initialGreetingTimer = null;
+    }
+    this.awaitingInitialGreeting = false;
     this.stopAudioPlayback();
     this.isAssistantSpeaking = false;
 

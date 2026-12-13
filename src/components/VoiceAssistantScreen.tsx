@@ -80,6 +80,7 @@ export function VoiceAssistantScreen({
   evidenceShotsRef.current = evidenceShots;
 
   const latestEvidenceFrameRef = useRef<{ base64: string; dataUrl: string } | null>(null);
+  const evidencePanelWrapRef = useRef<HTMLDivElement | null>(null);
   const liveCtrlRef = useRef<LiveVoiceController | null>(null);
   const sessionGenRef = useRef(0);
   const isActiveRef = useRef(false);
@@ -409,8 +410,8 @@ export function VoiceAssistantScreen({
 
     const intentHint =
       initialIntent === 'check_status'
-        ? 'Start a fresh session in the selected language. Greet the farmer calmly and ask for their full name (farmer_name) first. Automatically switch to Hindi, Marathi, or English if the farmer speaks another language.'
-        : 'Start a fresh PMFBY crop loss intimation session in the selected language. Greet the farmer calmly in one short sentence and ask for their full name (farmer_name) first. Automatically switch to Hindi, Marathi, or English if the farmer speaks another language.';
+        ? 'Begin the session now.'
+        : 'Begin the session now.';
 
     const live = new LiveVoiceController({
       onStatusChange: setStatus,
@@ -528,6 +529,15 @@ export function VoiceAssistantScreen({
 
   const isStep8Done = Boolean(checklist.affected_area_pct?.value?.trim());
 
+  useEffect(() => {
+    if ((isStep8Done || evidenceOpen) && evidenceOpen && evidencePanelWrapRef.current) {
+      evidencePanelWrapRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }
+  }, [isStep8Done, evidenceOpen]);
+
   const isSessionActive =
     status === 'connecting' ||
     status === 'listening' ||
@@ -542,101 +552,108 @@ export function VoiceAssistantScreen({
       onBack={() => void stopSession().then(onBackHome)}
       rightSlot={<StatusChip status={status} language={language} />}
     >
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-12 md:items-start">
-        {/* Left Stage */}
-        <div className="flex flex-col gap-4 md:sticky md:top-24 md:col-span-6 lg:col-span-5">
-          <LanguageSwitch
-            language={language}
-            onChange={handleLanguageSwitch}
-            compact
-          />
-
-          {errorState && <ErrorBanner error={errorState} />}
-
-          <WaveformMic
-            status={status}
-            audioLevel={audioLevel}
-            isMuted={isMuted}
-            isActiveSession={isSessionActive}
-            onPrimaryMicPress={() => {
-              if (!isSessionActive) {
-                void startSession();
-              } else {
-                handleToggleMute();
-              }
-            }}
-            onToggleMute={handleToggleMute}
-            onStopSession={() => void stopSession()}
-            tapToSpeakLabel={copy.tapToSpeak}
-            stopLabel={copy.stopSession}
-          />
-
-          {/* Interrupt & Continue Controls */}
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={handleInterrupt}
-              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-[#C2410C] bg-orange-50 px-4 py-3 text-base font-black text-[#C2410C] shadow-sm transition-colors hover:bg-[#EA580C] hover:text-white active:scale-[0.99] focus:outline-none focus:ring-4 focus:ring-orange-300"
-            >
-              <Hand className="h-5 w-5" />
-              <span>{copy.interruptAgent}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleNudgeNext}
-              disabled={!isSessionActive}
-              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-[#14532D] bg-green-50 px-4 py-3 text-base font-black text-[#14532D] shadow-sm transition-colors hover:bg-[#14532D] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <ArrowRightCircle className="h-5 w-5" />
-              <span>{copy.continueNudge}</span>
-            </button>
-          </div>
-
-          <ActivePromptCard
-            language={language}
-            activePrompt={activePrompt}
-            userTranscript={userTranscript}
-          />
-        </div>
-
-        {/* Right Workspace */}
-        <div className="flex flex-col gap-4 md:col-span-6 lg:col-span-7">
-          {receipt && (
-            <ReceiptBanner
-              receipt={receipt}
-              checklist={checklist}
-              language={language}
-            />
-          )}
-
-          <ChecklistPanel
+      {receipt ? (
+        <div className="py-2">
+          <ReceiptBanner
+            receipt={receipt}
             checklist={checklist}
             language={language}
-            title={copy.checklistTitle}
+            onStartNewClaim={() => void startSession()}
+            onBackHome={() => void stopSession().then(onBackHome)}
           />
-
-          {(isStep8Done || evidenceOpen) && (
-            <EvidenceModePanel
-              language={language}
-              isOpen={evidenceOpen}
-              isSessionActive={isSessionActive}
-              shots={evidenceShots}
-              mediaItems={mediaItems}
-              livePhotoCount={livePhotoCount}
-              onToggle={handleToggleEvidenceMode}
-              onFrameCaptured={handleEvidenceFrameCaptured}
-              onManualCaptureShot={handleManualCaptureShot}
-              onAddUploadedItems={handleAddUploadedItems}
-              onRemoveMediaItem={handleRemoveMediaItem}
-              onLoadDummyEvidenceAll={handleLoadDummyEvidenceAll}
-              onCaptureDummyStep={handleCaptureDummyStep}
-              onAttachDummyVideo={handleAttachDummyVideo}
-              onProceedToStep10={handleProceedToStep10}
-            />
-          )}
         </div>
-      </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-12 md:items-start">
+          {/* Left Stage */}
+          <div className="flex flex-col gap-4 md:sticky md:top-24 md:col-span-6 lg:col-span-5">
+            <LanguageSwitch
+              language={language}
+              onChange={handleLanguageSwitch}
+              compact
+            />
+
+            {errorState && <ErrorBanner error={errorState} />}
+
+            <WaveformMic
+              status={status}
+              audioLevel={audioLevel}
+              isMuted={isMuted}
+              isActiveSession={isSessionActive}
+              onPrimaryMicPress={() => {
+                if (!isSessionActive) {
+                  void startSession();
+                } else {
+                  handleToggleMute();
+                }
+              }}
+              onToggleMute={handleToggleMute}
+              onStopSession={() => void stopSession()}
+              tapToSpeakLabel={copy.tapToSpeak}
+              stopLabel={copy.stopSession}
+            />
+
+            {/* Interrupt & Continue Controls */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={handleInterrupt}
+                className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-[#C2410C] bg-orange-50 px-4 py-3 text-base font-black text-[#C2410C] shadow-sm transition-colors hover:bg-[#EA580C] hover:text-white active:scale-[0.99] focus:outline-none focus:ring-4 focus:ring-orange-300"
+              >
+                <Hand className="h-5 w-5" />
+                <span>{copy.interruptAgent}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleNudgeNext}
+                disabled={!isSessionActive}
+                className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-[#14532D] bg-green-50 px-4 py-3 text-base font-black text-[#14532D] shadow-sm transition-colors hover:bg-[#14532D] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ArrowRightCircle className="h-5 w-5" />
+                <span>{copy.continueNudge}</span>
+              </button>
+            </div>
+
+            <ActivePromptCard
+              language={language}
+              activePrompt={activePrompt}
+              userTranscript={userTranscript}
+            />
+          </div>
+
+          {/* Right Workspace */}
+          <div className="flex flex-col gap-4 md:col-span-6 lg:col-span-7">
+            <ChecklistPanel
+              checklist={checklist}
+              language={language}
+              title={copy.checklistTitle}
+              isSessionActive={isSessionActive}
+            />
+
+            {(isStep8Done || evidenceOpen) && (
+              <div ref={evidencePanelWrapRef}>
+                <EvidenceModePanel
+                  language={language}
+                  isOpen={evidenceOpen}
+                  isSessionActive={isSessionActive}
+                  shots={evidenceShots}
+                  mediaItems={mediaItems}
+                  livePhotoCount={livePhotoCount}
+                  onToggle={handleToggleEvidenceMode}
+                  onFrameCaptured={handleEvidenceFrameCaptured}
+                  onManualCaptureShot={handleManualCaptureShot}
+                  onAddUploadedItems={handleAddUploadedItems}
+                  onRemoveMediaItem={handleRemoveMediaItem}
+                  onLoadDummyEvidenceAll={handleLoadDummyEvidenceAll}
+                  onCaptureDummyStep={handleCaptureDummyStep}
+                  onAttachDummyVideo={handleAttachDummyVideo}
+                  onProceedToStep10={handleProceedToStep10}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }
